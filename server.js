@@ -17,6 +17,7 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const API_ROUTES = {
   '/api/repos': require('./api/repos'),
   '/api/detail': require('./api/detail'),
+  '/api/skills': require('./api/skills'),
 };
 
 const MIME = {

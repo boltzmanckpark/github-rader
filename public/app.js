@@ -6,6 +6,9 @@ const API = {
   repos: '/api/repos',
   downloads: '/api/repos?section=downloads',
   detail: (fullName) => `/api/detail?repo=${encodeURIComponent(fullName)}`,
+  skills: '/api/skills',
+  skillRepo: (source) => `/api/skills?source=${encodeURIComponent(source)}`,
+  skillOne: (source, skillId) => `/api/skills?skill=${encodeURIComponent(`${source}/${skillId}`)}`,
 };
 
 const STORAGE = {
@@ -21,8 +24,41 @@ const VIEW_META = {
   },
   stars: { title: '역대 스타 TOP', sub: '누적 스타 기준 상위 저장소', sort: 'stars' },
   downloads: { title: '릴리즈 다운로드', sub: '최신 릴리즈 에셋 · npm · PyPI 실측 다운로드', sort: 'downloads' },
+  skills: {
+    title: '인기 Skills',
+    sub: 'skills.sh 실측 설치 수 · GitHub 실측 스타 (설치 수는 skills CLI 익명 텔레메트리 집계)',
+    sort: 'installs',
+  },
   bookmarks: { title: '내 북마크', sub: '이 브라우저에 저장한 저장소', sort: 'stars' },
 };
+
+const SORT_OPTIONS = {
+  repos: [
+    { value: 'trending', label: '급상승순' },
+    { value: 'stars', label: '스타순' },
+    { value: 'downloads', label: '다운로드순' },
+    { value: 'forks', label: '포크순' },
+    { value: 'updated', label: '최신 업데이트순' },
+  ],
+  skills: [
+    { value: 'installs', label: '설치순' },
+    { value: 'installsWeekly', label: '주간 설치순' },
+    { value: 'stars', label: '스타순' },
+    { value: 'updated', label: '최근 업데이트순' },
+  ],
+};
+
+const SKILL_CATEGORY_FALLBACK = [
+  { key: 'all', label: '전체', emoji: '🧩' },
+  { key: 'official', label: '공식·큐레이션', emoji: '🏅' },
+  { key: 'dev', label: '개발·코딩', emoji: '🛠️' },
+  { key: 'browser', label: '브라우저·자동화', emoji: '🌐' },
+  { key: 'design', label: '디자인·프론트', emoji: '🎨' },
+  { key: 'docs', label: '문서·오피스', emoji: '📄' },
+  { key: 'agent', label: '에이전트·워크플로우', emoji: '🤖' },
+  { key: 'data', label: '데이터·DB', emoji: '📊' },
+  { key: 'other', label: '기타·실험', emoji: '🧪' },
+];
 
 const LANG_COLORS = {
   TypeScript: '#3178c6',
@@ -90,6 +126,20 @@ const state = {
   poolError: null,
   openRepo: null,
   detailCache: new Map(),
+  skillItems: [],
+  skillRepos: [],
+  skillCategories: SKILL_CATEGORY_FALLBACK,
+  skillAgents: [],
+  skillCounts: null,
+  skillSource: null,
+  skillCapturedAt: null,
+  skillGithubCapturedAt: null,
+  skillNotice: null,
+  skillReady: false,
+  skillError: null,
+  openSkill: null,
+  skillCache: new Map(),
+  skillPseudo: [],
 };
 
 const el = (id) => document.getElementById(id);
@@ -341,6 +391,19 @@ function applyBoard(data) {
   }
 }
 
+function applySkills(data) {
+  state.skillReady = true;
+  state.skillItems = Array.isArray(data.items) ? data.items : [];
+  state.skillRepos = Array.isArray(data.repos) ? data.repos : [];
+  state.skillCategories = Array.isArray(data.categories) && data.categories.length ? data.categories : SKILL_CATEGORY_FALLBACK;
+  state.skillAgents = Array.isArray(data.agents) ? data.agents : [];
+  state.skillCounts = data.counts || null;
+  state.skillSource = data.source || null;
+  state.skillCapturedAt = data.skillsShCapturedAt || data.capturedAt || null;
+  state.skillGithubCapturedAt = data.githubCapturedAt || null;
+  state.skillNotice = data.notice || null;
+}
+
 async function loadAll() {
   el('loadingState').hidden = false;
   el('errorState').hidden = true;
@@ -348,13 +411,16 @@ async function loadAll() {
   const refresh = el('refreshBtn');
   refresh.classList.add('is-spinning');
 
-  // 풀과 다운로드 보드를 동시에 요청하되, 먼저 오는 풀로 목록을 먼저 그린다.
+  // 풀·다운로드 보드·Skills 카탈로그를 동시에 요청하되, 먼저 오는 풀로 목록을 먼저 그린다.
   const poolTask = getJson(API.repos);
   const boardTask = getJson(API.downloads);
+  const skillsTask = getJson(API.skills);
   boardTask.catch(() => {});
+  skillsTask.catch(() => {});
 
   state.poolError = null;
   state.boardError = null;
+  state.skillError = null;
 
   try {
     applyPool(await poolTask);
@@ -375,6 +441,13 @@ async function loadAll() {
     state.boardReady = true;
   }
 
+  try {
+    applySkills(await skillsTask);
+  } catch (err) {
+    state.skillError = err;
+    state.skillReady = true;
+  }
+
   refresh.classList.remove('is-spinning');
 
   if (!state.pool.length) {
@@ -393,6 +466,9 @@ async function loadAll() {
 /* ---------------- 필터/정렬 ---------------- */
 
 function baseList() {
+  if (state.view === 'skills') {
+    return state.skillItems;
+  }
   if (state.view === 'bookmarks') {
     return state.bookmarks.map((record) => ({
       ...(record.repo || { fullName: record.fullName, name: record.fullName, owner: '' }),
@@ -434,11 +510,15 @@ function matchesQuery(repo) {
   const q = state.query.trim().toLowerCase();
   if (!q) return true;
   const haystack = [
-    repo.fullName,
+    repo.fullName || repo.id,
+    repo.source,
+    repo.name,
+    repo.skillId,
     repo.description,
     (repo.topics || []).join(' '),
     repo.language || '',
     repo.categoryLabel || '',
+    repo.kind === 'collection' ? 'awesome 큐레이션' : '',
   ]
     .join(' ')
     .toLowerCase();
@@ -451,6 +531,7 @@ function matchesCategory(repo) {
 }
 
 function matchesLanguage(repo) {
+  if (state.view === 'skills') return true;
   if (state.language === 'all') return true;
   return (repo.language || '') === state.language;
 }
@@ -460,8 +541,10 @@ function sortList(list) {
     trending: (a, b) => (b.trendingScore || 0) - (a.trendingScore || 0),
     stars: (a, b) => (b.stars || 0) - (a.stars || 0),
     downloads: (a, b) => (b.downloads && b.downloads.total ? b.downloads.total : -1) - (a.downloads && a.downloads.total ? a.downloads.total : -1),
+    installs: (a, b) => (b.installs || -1) - (a.installs || -1),
+    installsWeekly: (a, b) => (b.weeklyLatest || -1) - (a.weeklyLatest || -1),
     forks: (a, b) => (b.forks || 0) - (a.forks || 0),
-    updated: (a, b) => new Date(b.updatedAt || b.pushedAt || 0) - new Date(a.updatedAt || a.pushedAt || 0),
+    updated: (a, b) => new Date(b.repoUpdatedAt || b.repoPushedAt || b.updatedAt || b.pushedAt || 0) - new Date(a.repoUpdatedAt || a.repoPushedAt || a.updatedAt || a.pushedAt || 0),
   }[state.sort] || ((a, b) => (b.stars || 0) - (a.stars || 0));
   return [...list].sort(compare);
 }
@@ -482,12 +565,33 @@ function renderAll() {
   renderHero();
   renderChips();
   renderSortOptions();
+  renderSearchPlaceholder();
   renderList();
   renderSidebar();
 }
 
+function renderSearchPlaceholder() {
+  el('searchInput').placeholder = state.view === 'skills' ? '스킬·저장소·설명 검색' : '저장소·설명·토픽 검색';
+}
+
 function renderStatus() {
   const pill = el('dataStatus');
+  const bar = el('noticeBar');
+  if (state.view === 'skills') {
+    const isSnap = state.skillSource === 'skills.sh-snapshot';
+    pill.classList.toggle('is-live', !isSnap);
+    pill.classList.toggle('is-snapshot', isSnap);
+    pill.textContent = `${isSnap ? '스냅샷' : 'skills.sh'} · ${fmtShortStamp(state.skillCapturedAt)}`;
+    pill.title = `skills.sh 리더보드 ${fmtStamp(state.skillCapturedAt)} KST · GitHub 실측 ${fmtStamp(state.skillGithubCapturedAt)} KST`;
+    if (state.skillNotice) {
+      bar.hidden = false;
+      bar.innerHTML = `<strong>데이터 기준</strong><span>${esc(state.skillNotice)}</span>`;
+    } else {
+      bar.hidden = true;
+    }
+    el('footStamp').textContent = `skills.sh ${fmtStamp(state.skillCapturedAt)} · GitHub ${fmtStamp(state.skillGithubCapturedAt)} KST`;
+    return;
+  }
   const isSnap = state.source === 'github-snapshot';
   pill.classList.toggle('is-live', !isSnap);
   pill.classList.toggle('is-snapshot', isSnap);
@@ -497,7 +601,6 @@ function renderStatus() {
     ? `GitHub API 제한으로 ${stamp} (KST) 기준 스냅샷을 표시합니다.`
     : `GitHub 공개 API 에서 ${stamp} (KST) 수신`;
 
-  const bar = el('noticeBar');
   if (state.notice) {
     bar.hidden = false;
     bar.innerHTML = `<strong>데이터 기준</strong><span>${esc(state.notice)}</span>`;
@@ -508,6 +611,40 @@ function renderStatus() {
 }
 
 function renderHero() {
+  const labels = [...document.querySelectorAll('.hero-metric .hm-label')];
+  const setLabel = (index, text, title) => {
+    if (!labels[index]) return;
+    labels[index].textContent = text;
+    if (title) labels[index].title = title;
+  };
+
+  if (state.view === 'skills') {
+    const counts = state.skillCounts || {};
+    const skills = counts.skills || state.skillItems.filter((item) => item.kind === 'skill').length;
+    const installs = counts.totalInstalls || 0;
+    const repos = counts.repos || state.skillRepos.length;
+    const official = counts.official || state.skillItems.filter((item) => item.isOfficial).length;
+    setLabel(0, '수집 스킬', 'skills.sh 리더보드에서 받은 스킬 수');
+    setLabel(1, '누적 설치', 'skills.sh 이 집계한 누적 설치 수');
+    setLabel(2, '저장소', '스킬을 담고 있는 GitHub 저장소 수');
+    setLabel(3, '공식 스킬', '공식·큐레이션으로 표시된 스킬 수');
+    el('metricRepos').textContent = skills ? skills.toLocaleString('ko-KR') : '—';
+    el('metricStars').textContent = installs ? fmtCompact(installs) : '—';
+    el('metricDownloads').textContent = repos ? repos.toLocaleString('ko-KR') : '—';
+    el('metricLangs').textContent = official ? String(official) : '—';
+    el('heroSub').textContent =
+      'skills.sh 리더보드의 실제 설치 수와 GitHub REST API 의 실제 스타·포크를 합쳤습니다. 설치 수는 skills CLI 익명 텔레메트리 집계이고, 없는 값은 0 으로 채우지 않습니다.';
+    el('bookmarkCount').textContent = String(state.bookmarks.length);
+    return;
+  }
+
+  setLabel(0, '수집 저장소');
+  setLabel(1, '누적 스타');
+  setLabel(2, '다운로드 합계', '최신 릴리즈 에셋 + npm·PyPI 최근 30일');
+  setLabel(3, '언어');
+  el('heroSub').textContent =
+    'GitHub 공개 API 로 실제 스타·릴리즈 다운로드 수·최근 활동을 모았습니다. 숫자는 전부 실측값이고, 없는 값은 없는 채로 표기합니다.';
+
   const repos = state.pool.length || (state.boardCounts ? state.boardCounts.total : 0);
   const stars = state.totals ? state.totals.stars : state.pool.reduce((sum, r) => sum + (r.stars || 0), 0);
   const downloads = state.board.reduce((sum, item) => sum + (typeof item.total === 'number' ? item.total : 0), 0);
@@ -543,6 +680,11 @@ function renderSourceChips() {
 
 function renderChips() {
   renderSourceChips();
+  if (state.view === 'skills') {
+    renderSkillChips();
+    el('languageChips').innerHTML = '';
+    return;
+  }
   const categories = [
     { key: 'all', label: '전체', emoji: '📚' },
     { key: 'ai', label: 'AI·LLM', emoji: '🤖' },
@@ -589,8 +731,106 @@ function renderChips() {
       .join('');
 }
 
+function renderSkillChips() {
+  const base = state.skillItems;
+  const counts = new Map();
+  for (const item of base) {
+    for (const key of item.categories && item.categories.length ? item.categories : [item.category || 'other']) {
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+  }
+  const categories = state.skillCategories.length ? state.skillCategories : SKILL_CATEGORY_FALLBACK;
+  el('categoryChips').innerHTML = categories
+    .map((cat) => {
+      const count = cat.key === 'all' ? base.length : counts.get(cat.key) || 0;
+      return `<button type="button" class="chip${state.category === cat.key ? ' is-active' : ''}" data-cat="${cat.key}" aria-pressed="${state.category === cat.key}">
+        <span aria-hidden="true">${cat.emoji || '🧩'}</span>${esc(cat.label)}<span class="chip-n">${count}</span>
+      </button>`;
+    })
+    .join('');
+
+  const skills = base.filter((item) => item.kind === 'skill');
+  const installs = skills.reduce((sum, item) => sum + (item.installs || 0), 0);
+  el('languageChips').innerHTML =
+    `<span class="chip chip--static">🧩 스킬 ${skills.length.toLocaleString('ko-KR')}</span>` +
+    `<span class="chip chip--static">⬇️ 설치 누적 ${fmtCompact(installs)}</span>` +
+    `<span class="chip chip--static">🏅 공식 ${base.filter((i) => i.isOfficial).length}</span>`;
+}
+
 function renderSortOptions() {
-  el('sortSelect').value = state.sort;
+  const group = state.view === 'skills' ? SORT_OPTIONS.skills : SORT_OPTIONS.repos;
+  const select = el('sortSelect');
+  const signature = group.map((option) => option.value).join('|');
+  if (select.dataset.group !== signature) {
+    select.innerHTML = group.map((option) => `<option value="${option.value}">${option.label}</option>`).join('');
+    select.dataset.group = signature;
+  }
+  select.value = state.sort;
+  select.setAttribute('aria-label', state.view === 'skills' ? '설치·스타 정렬' : '정렬');
+}
+
+function skillCardHtml(item, index) {
+  const weekly = item.weeklyChange;
+  const weeklyHtml =
+    weekly === null || weekly === undefined
+      ? ''
+      : `<span class="meta-item ${weekly >= 0 ? 'is-up' : 'is-down'}" title="직전 주 대비 주간 설치 변화">📈 <b>${weekly >= 0 ? '+' : '−'}${fmtCompact(Math.abs(weekly))}</b><span class="unit">주</span></span>`;
+  const badgeHtml = (item.sourceBadges || [])
+    .map((badge) => `<span class="badge ${badge === 'skills.sh' ? 'badge--skills' : 'badge--github'}">${esc(badge)}</span>`)
+    .join('');
+  const official = item.isOfficial ? '<span class="badge badge--official">공식</span>' : '';
+  const collection = item.kind === 'collection' ? '<span class="badge badge--collection">큐레이션</span>' : '';
+  const install = item.installCommand
+    ? `<div class="install-row">
+         <code title="${esc(item.installCommand)}">${esc(item.installCommand)}</code>
+         <button type="button" class="copy-btn" data-copy-install="${esc(item.installCommand)}" aria-label="설치 명령 복사">복사</button>
+       </div>`
+    : `<p class="install-note">${esc(item.installCommandNote || '이 항목은 설치 명령이 없습니다.')}</p>`;
+
+  return `<li class="skill-card" data-skill="${esc(item.id)}" data-kind="${esc(item.kind)}">
+    <span class="rank" aria-label="${index + 1}위">${index + 1}</span>
+    <div class="skill-main">
+      <div class="skill-top">
+        <button type="button" class="skill-name" data-open-skill="${esc(item.id)}">${esc(item.name)}</button>
+        ${badgeHtml}${official}${collection}
+      </div>
+      <p class="skill-source">
+        <button type="button" class="source-link" data-open-source="${esc(item.source)}">${esc(item.source)}</button>
+        <span class="dot">·</span><span class="cat-tag">${esc(item.categoryLabel)}</span>
+      </p>
+      <p class="skill-desc">${esc(item.description || '설명이 없습니다.')}</p>
+      <div class="repo-meta">
+        ${
+          item.installs
+            ? `<span class="meta-item" title="skills.sh 누적 설치 수"><span class="ico">⬇️</span><b>${fmtCompact(item.installs)}</b><span class="unit">설치</span></span>`
+            : '<span class="meta-item is-dim" title="skills.sh 설치 집계 없음">⬇️ 집계 없음</span>'
+        }
+        ${weeklyHtml}
+        ${
+          Number.isFinite(item.stars) && item.stars > 0
+            ? `<span class="meta-item" title="GitHub 스타"><span class="ico">⭐</span><b>${fmtCompact(item.stars)}</b></span>`
+            : '<span class="meta-item is-dim" title="GitHub 실측 없음">⭐ —</span>'
+        }
+        ${
+          Number.isFinite(item.forks) && item.forks > 0
+            ? `<span class="meta-item" title="포크"><span class="ico">🍴</span><b>${fmtCompact(item.forks)}</b></span>`
+            : ''
+        }
+        <span class="meta-item is-dim" title="저장소 최근 푸시"><span class="ico">🕒</span>${fmtRelative(item.repoPushedAt)}</span>
+      </div>
+      ${install}
+      ${
+        item.agents === 'cli' && state.skillAgents.length
+          ? `<div class="agent-chips" title="skills CLI 설치 대상 에이전트">${state.skillAgents.slice(0, 5).map((agent) => `<span class="agent-chip">${esc(agent)}</span>`).join('')}<span class="agent-more">+${Math.max(0, state.skillAgents.length - 5)}</span></div>`
+          : ''
+      }
+    </div>
+    <div class="skill-side">
+      <button type="button" class="link-chip" data-open-skill="${esc(item.id)}">상세</button>
+      ${item.repoUrl ? `<a class="link-chip" href="${esc(item.repoUrl)}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>` : ''}
+      ${item.skillsShUrl ? `<a class="link-chip" href="${esc(item.skillsShUrl)}" target="_blank" rel="noopener noreferrer">skills.sh ↗</a>` : ''}
+    </div>
+  </li>`;
 }
 
 function cardHtml(repo, index) {
@@ -686,9 +926,27 @@ function renderList() {
   el('resultsSub').textContent =
     state.view === 'downloads' && state.boardError
       ? '다운로드 보드를 불러오지 못했습니다 · 다른 보기는 정상입니다'
-      : `${list.length}개 · ${meta.sub}`;
+      : state.view === 'skills' && state.skillError
+        ? 'Skills 카탈로그를 불러오지 못했습니다 · 새로고침을 눌러 다시 시도해 주세요'
+        : state.view === 'skills' && state.skillCapturedAt
+          ? `${list.length.toLocaleString('ko-KR')}개 · ${meta.sub} · skills.sh 기준 ${fmtShortStamp(state.skillCapturedAt)}`
+          : `${list.length}개 · ${meta.sub}`;
 
   const empty = el('emptyState');
+  if (state.view === 'skills' && !state.skillReady) {
+    empty.hidden = false;
+    empty.querySelector('h3').textContent = '인기 Skills 를 불러오는 중입니다';
+    empty.querySelector('p').textContent = 'skills.sh 리더보드와 GitHub 저장소 실측값을 합치는 중입니다.';
+    listEl.innerHTML = '';
+    return;
+  }
+  if (state.view === 'skills' && state.skillError) {
+    empty.hidden = false;
+    empty.querySelector('h3').textContent = 'Skills 카탈로그를 불러오지 못했습니다';
+    empty.querySelector('p').textContent = `${state.skillError.message} · 새로고침을 눌러 다시 시도해 주세요.`;
+    listEl.innerHTML = '';
+    return;
+  }
   if (state.view === 'downloads' && !state.board.length && !state.boardReady) {
     empty.hidden = false;
     empty.querySelector('h3').textContent = '다운로드 수치를 불러오는 중입니다';
@@ -699,7 +957,11 @@ function renderList() {
   if (!list.length) {
     empty.hidden = false;
     empty.querySelector('h3').textContent =
-      state.view === 'bookmarks' && !state.bookmarks.length ? '아직 북마크가 없습니다' : '조건에 맞는 저장소가 없습니다';
+      state.view === 'bookmarks' && !state.bookmarks.length
+        ? '아직 북마크가 없습니다'
+        : state.view === 'skills'
+          ? '조건에 맞는 스킬이 없습니다'
+          : '조건에 맞는 저장소가 없습니다';
     empty.querySelector('p').textContent =
       state.view === 'bookmarks' && !state.bookmarks.length
         ? '카드 오른쪽 별 버튼을 누르면 여기에 모입니다.'
@@ -711,12 +973,51 @@ function renderList() {
 
   listEl.innerHTML = list
     .slice(0, 300)
-    .map((repo, index) => cardHtml(repo, index))
+    .map((repo, index) => (state.view === 'skills' ? skillCardHtml(repo, index) : cardHtml(repo, index)))
     .join('');
   el('errorState').hidden = true;
 }
 
+function renderSkillsSidebar() {
+  el('categoryPanel').hidden = true;
+  el('languagePanel').hidden = true;
+  el('skillsPanel').hidden = false;
+
+  const counts = state.skillCounts || {};
+  const rows = [
+    { label: '수집 스킬', value: (counts.skills || state.skillItems.filter((i) => i.kind === 'skill').length).toLocaleString('ko-KR') },
+    { label: '누적 설치', value: fmtCompact(counts.totalInstalls || 0) },
+    { label: '저장소', value: (counts.repos || state.skillRepos.length).toLocaleString('ko-KR') },
+    { label: '공식 스킬', value: (counts.official || 0).toLocaleString('ko-KR') },
+  ];
+  el('skillsStats').innerHTML = rows
+    .map((row) => `<div class="stat-line"><span>${esc(row.label)}</span><b>${esc(row.value)}</b></div>`)
+    .join('');
+
+  const top = state.skillRepos.slice(0, 8);
+  el('skillsTopRepos').innerHTML = top.length
+    ? top
+        .map(
+          (repo) => `<button type="button" class="top-repo" data-open-source="${esc(repo.fullName)}">
+            <span class="tr-name">${esc(repo.fullName)}</span>
+            <span class="tr-meta">${repo.skills}개 · ${fmtCompact(repo.installs)}설치${Number.isFinite(repo.stars) ? ` · ⭐${fmtCompact(repo.stars)}` : ''}</span>
+          </button>`
+        )
+        .join('')
+    : '<p class="footnote">저장소 집계가 없습니다.</p>';
+
+  const note = el('sourceNote');
+  note.textContent = `skills.sh 리더보드 ${counts.skills || 0}개 스킬의 익명 설치 집계(${fmtStamp(state.skillCapturedAt)} 기준)와 GitHub REST API 실측 스타·포크(${fmtStamp(state.skillGithubCapturedAt)} 기준)를 합쳤습니다. 설치 수 추정값은 만들지 않습니다.`;
+}
+
 function renderSidebar() {
+  if (state.view === 'skills') {
+    renderSkillsSidebar();
+    return;
+  }
+  el('categoryPanel').hidden = false;
+  el('languagePanel').hidden = false;
+  el('skillsPanel').hidden = true;
   const list = baseList();
   const total = list.length || 1;
   const categories = [
@@ -775,12 +1076,230 @@ function renderSidebar() {
   }
 }
 
+/* ---------------- Skills 드로어 ---------------- */
+
+function sparkline(values, label) {
+  const nums = (values || []).map(Number).filter((n) => Number.isFinite(n));
+  if (nums.length < 2) return '';
+  const width = 132;
+  const height = 30;
+  const max = Math.max(...nums);
+  const min = Math.min(...nums);
+  const span = Math.max(1, max - min);
+  const points = nums
+    .map((value, index) => `${((index / (nums.length - 1)) * width).toFixed(1)},${(height - ((value - min) / span) * (height - 6) - 3).toFixed(1)}`)
+    .join(' ');
+  return `<svg class="spark" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(
+    label || '주간 설치'
+  )}: ${nums.join(', ')}"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
+}
+
+function auditHtml(audits) {
+  if (!audits || !audits.length) return '';
+  return `<div class="audit-row">${audits
+    .map(
+      (row) => `<span class="audit ${row.status === 'Pass' ? 'is-pass' : row.status === 'Fail' ? 'is-fail' : 'is-warn'}">${esc(
+        row.auditor
+      )} ${esc(row.status)}</span>`
+    )
+    .join('')}</div>`;
+}
+
+function sourceStamp(data) {
+  const parts = [];
+  if (data.installsCapturedAt) parts.push(`skills.sh ${fmtStamp(data.installsCapturedAt)}`);
+  if (data.githubCapturedAt) parts.push(`GitHub ${fmtStamp(data.githubCapturedAt)}`);
+  return parts.length ? `기준 ${parts.join(' · ')} KST` : `기준 ${fmtStamp(data.generatedAt)} KST`;
+}
+
+/** 카드에서 고른 저장소(목록에 없는 저장소)를 드로어용 항목으로 만든다 */
+function repoPseudoId(source) {
+  const key = String(source);
+  if (!state.skillPseudo.some((row) => row.id === key)) {
+    state.skillPseudo.push({
+      id: key,
+      kind: 'repo',
+      name: key.split('/')[1] || key,
+      source: key,
+      skillId: null,
+      categoryLabel: '',
+      description: '',
+    });
+  }
+  return key;
+}
+
+async function openSkillDrawer(id) {
+  const item = state.skillItems.find((row) => row.id === id) || state.skillPseudo.find((row) => row.id === id);
+  if (!item) return;
+  state.openSkill = item;
+  state.openRepo = null;
+  const root = el('drawerRoot');
+  root.hidden = false;
+  document.body.classList.add('is-locked');
+  el('drawerOwner').textContent = item.source;
+  el('drawerTitle').textContent = item.kind === 'skill' ? item.name : item.source;
+  el('drawerBody').innerHTML = '<div class="skeleton" style="height:90px"></div><div class="skeleton" style="height:150px"></div>';
+  el('drawer').focus();
+
+  const key = item.kind === 'skill' ? `skill:${item.id}` : `repo:${item.source}`;
+  const cached = state.skillCache.get(key);
+  try {
+    const data = cached || (await getJson(item.kind === 'skill' ? API.skillOne(item.source, item.skillId) : API.skillRepo(item.source)));
+    state.skillCache.set(key, data);
+    if (state.openSkill !== item) return;
+    if (item.kind === 'skill') renderSkillDetail(data, item);
+    else renderSkillRepo(data, item);
+  } catch (err) {
+    if (state.openSkill !== item) return;
+    el('drawerBody').innerHTML = `<p class="drawer-desc">${esc(item.description || '')}</p>
+      <p class="footnote">상세를 불러오지 못했습니다 — ${esc(err.message)}</p>
+      <div class="link-row">
+        ${item.skillsShUrl ? `<a class="link-btn" href="${esc(item.skillsShUrl)}" target="_blank" rel="noopener noreferrer">skills.sh 에서 열기 ↗</a>` : ''}
+        ${item.repoUrl ? `<a class="link-btn" href="${esc(item.repoUrl)}" target="_blank" rel="noopener noreferrer">GitHub 에서 열기 ↗</a>` : ''}
+      </div>`;
+  }
+}
+
+function renderSkillDetail(data, item) {
+  const skill = data.skill || {};
+  const repo = data.repo || null;
+  const summary = skill.summary || item.description || '';
+  const installs = skill.installs || 0;
+
+  el('drawerOwner').textContent = `${skill.source}/${skill.skillId}`;
+  el('drawerTitle').textContent = skill.name || item.name;
+  el('drawerBody').innerHTML = `
+    <div class="badge-row">
+      <span class="badge badge--skills">skills.sh</span>
+      <span class="badge badge--github">GitHub API</span>
+      ${skill.isOfficial ? '<span class="badge badge--official">공식</span>' : ''}
+      <span class="badge">${esc(skill.categoryLabel || item.categoryLabel)}</span>
+    </div>
+    ${summary ? `<p class="drawer-desc">${esc(summary)}</p>` : ''}
+    <div class="stat-grid">
+      <div class="stat-cell"><span>누적 설치</span><strong>${installs ? fmtCompact(installs) : '—'}</strong></div>
+      <div class="stat-cell"><span>주간 설치</span><strong>${skill.weeklyLatest ? fmtCompact(skill.weeklyLatest) : '—'}</strong></div>
+      <div class="stat-cell"><span>주간 증감</span><strong style="font-size:13px">${
+        skill.weeklyChange === null || skill.weeklyChange === undefined
+          ? '—'
+          : `${skill.weeklyChange >= 0 ? '+' : '−'}${fmtCompact(Math.abs(skill.weeklyChange))}`
+      }</strong></div>
+      <div class="stat-cell"><span>GitHub 스타</span><strong>${repo && Number.isFinite(repo.stars) ? fmtCompact(repo.stars) : '—'}</strong></div>
+      <div class="stat-cell"><span>포크</span><strong>${repo && Number.isFinite(repo.forks) ? fmtCompact(repo.forks) : '—'}</strong></div>
+      <div class="stat-cell"><span>최근 푸시</span><strong style="font-size:12.5px">${fmtRelative(repo && repo.pushedAt)}</strong></div>
+    </div>
+    ${
+      (skill.weeklyInstalls || []).length > 1
+        ? `<div class="spark-box"><div class="spark-head"><span>최근 ${skill.weeklyInstalls.length}주 주간 설치</span><span class="source-tag">skills.sh</span></div>${sparkline(
+            skill.weeklyInstalls,
+            '주간 설치'
+          )}<small>${skill.weeklyInstalls.map((n) => fmtCompact(n)).join(' · ')}</small></div>`
+        : ''
+    }
+    ${auditHtml(skill.audits)}
+    <div class="section-title">설치</div>
+    <div class="clone-row">
+      <code id="installCommand">${esc(skill.installCommand || '')}</code>
+      <button type="button" class="copy-btn" data-copy="${esc(skill.installCommand || '')}" data-copy-label="설치 명령">복사</button>
+    </div>
+    ${data.cloneCommand ? `<div class="clone-row"><code>${esc(data.cloneCommand)}</code><button type="button" class="copy-btn" data-copy="${esc(
+      data.cloneCommand
+    )}" data-copy-label="클론 명령">복사</button></div>` : ''}
+    ${
+      data.agents && data.agents.length
+        ? `<div class="section-title">설치 대상 에이전트 <span>skills CLI</span></div><div class="agent-chips">${data.agents
+            .map((agent) => `<span class="agent-chip">${esc(agent)}</span>`)
+            .join('')}</div>`
+        : ''
+    }
+    ${
+      skill.readme
+        ? `<div class="section-title">SKILL.md <span>skills.sh 공개 내용</span></div><pre class="readme">${esc(skill.readme)}</pre>`
+        : `<p class="footnote">${esc(
+            data.noPage
+              ? 'well-known 소스라 skills.sh 개별 페이지가 없습니다 — 리더보드 설치 집계만 표시합니다.'
+              : 'SKILL.md 본문은 skills.sh 페이지에서 직접 확인할 수 있습니다.'
+          )}</p>`
+    }
+    ${
+      skill.firstSeen ? `<p class="footnote">skills.sh 첫 등장 ${esc(skill.firstSeen)} · ${esc(skill.categoryText || skill.categoryLabel || '')}</p>` : ''
+    }
+    ${data.notice ? `<p class="footnote">${esc(data.notice)}</p>` : ''}
+    <div class="link-row">
+      ${skill.skillsShUrl ? `<a class="link-btn" href="${esc(skill.skillsShUrl)}" target="_blank" rel="noopener noreferrer">skills.sh 에서 열기 ↗</a>` : ''}
+      ${repo && repo.url ? `<a class="link-btn" href="${esc(repo.url)}" target="_blank" rel="noopener noreferrer">GitHub 저장소 ↗</a>` : ''}
+      <button type="button" class="link-btn" data-open-source="${esc(skill.source || item.source)}">저장소의 다른 스킬 보기</button>
+    </div>
+    <p class="footnote">${esc(sourceStamp(data))} · 설치 수는 skills.sh 익명 텔레메트리 집계, 스타는 GitHub REST API 실측값입니다.</p>
+  `;
+}
+
+function renderSkillRepo(data, item) {
+  const repo = data.repo || {};
+  const rows = data.skills || [];
+  el('drawerOwner').textContent = repo.fullName || item.source;
+  el('drawerTitle').textContent = (repo.fullName || item.source).split('/')[1] || item.name;
+  el('drawerBody').innerHTML = `
+    <div class="badge-row">
+      <span class="badge badge--skills">skills.sh</span>
+      <span class="badge badge--github">GitHub API</span>
+      <span class="badge">${esc(data.categoryLabel || item.categoryLabel)}</span>
+      <span class="badge">${data.repoSource === 'live' ? '실시간' : data.repoSource === 'snapshot' ? '스냅샷' : '조회 불가'}</span>
+    </div>
+    ${repo.description ? `<p class="drawer-desc">${esc(repo.description)}</p>` : ''}
+    <div class="stat-grid">
+      <div class="stat-cell"><span>포함 스킬</span><strong>${rows.length}</strong></div>
+      <div class="stat-cell"><span>누적 설치</span><strong>${data.totals && data.totals.installs ? fmtCompact(data.totals.installs) : '—'}</strong></div>
+      <div class="stat-cell"><span>스타</span><strong>${Number.isFinite(repo.stars) ? fmtCompact(repo.stars) : '—'}</strong></div>
+      <div class="stat-cell"><span>포크</span><strong>${Number.isFinite(repo.forks) ? fmtCompact(repo.forks) : '—'}</strong></div>
+      <div class="stat-cell"><span>라이선스</span><strong style="font-size:12.5px">${esc(repo.license || '—')}</strong></div>
+      <div class="stat-cell"><span>최근 푸시</span><strong style="font-size:12.5px">${fmtRelative(repo.pushedAt)}</strong></div>
+    </div>
+    <div class="section-title">저장소 전체 설치</div>
+    <div class="clone-row">
+      <code>${esc(data.installCommand || '')}</code>
+      <button type="button" class="copy-btn" data-copy="${esc(data.installCommand || '')}" data-copy-label="설치 명령">복사</button>
+    </div>
+    <div class="section-title">포함 스킬 <span>${rows.length}개</span></div>
+    <ul class="skill-list">${
+      rows.length
+        ? rows
+            .map(
+              (row) => `<li class="skill-item">
+                <div class="si-head">
+                  <span class="si-name">${esc(row.name)}</span>
+                  <span class="si-installs">⬇️ ${fmtCompact(row.installs)}</span>
+                  ${row.isOfficial ? '<span class="badge badge--official">공식</span>' : ''}
+                </div>
+                <div class="si-cmd"><code>${esc(row.installCommand)}</code><button type="button" class="copy-btn" data-copy="${esc(
+                  row.installCommand
+                )}" data-copy-label="설치 명령">복사</button></div>
+              </li>`
+            )
+            .join('')
+        : '<li class="footnote">skills.sh 리더보드에 이 저장소의 스킬이 없습니다.</li>'
+    }</ul>
+    <div class="section-title">클론</div>
+    <div class="clone-row">
+      <code>${esc(data.cloneCommand || '')}</code>
+      <button type="button" class="copy-btn" data-copy="${esc(data.cloneCommand || '')}" data-copy-label="클론 명령">복사</button>
+    </div>
+    <div class="link-row">
+      ${data.skillsShUrl ? `<a class="link-btn" href="${esc(data.skillsShUrl)}" target="_blank" rel="noopener noreferrer">skills.sh 에서 열기 ↗</a>` : ''}
+      ${repo.url ? `<a class="link-btn" href="${esc(repo.url)}" target="_blank" rel="noopener noreferrer">GitHub 원문 ↗</a>` : ''}
+    </div>
+    <p class="footnote">${esc(sourceStamp(data))} · ${data.repoSource === 'live' ? 'GitHub 실시간 응답' : 'GitHub 스냅샷 값'} · skills.sh 리더보드 설치 집계.</p>
+  `;
+}
+
 /* ---------------- 드로어 ---------------- */
 
 function closeDrawer() {
   el('drawerRoot').hidden = true;
   document.body.classList.remove('is-locked');
   state.openRepo = null;
+  state.openSkill = null;
   document.querySelectorAll('.repo-card.is-open').forEach((card) => card.classList.remove('is-open'));
   if (history.state && history.state.repo) {
     history.replaceState(null, '', location.pathname + location.search);
@@ -1097,6 +1616,26 @@ function bindEvents() {
   });
 
   el('repoList').addEventListener('click', (event) => {
+    const copyInstall = event.target.closest('[data-copy-install]');
+    if (copyInstall) {
+      event.stopPropagation();
+      copyText(copyInstall.dataset.copyInstall).then((ok) =>
+        showToast(ok ? '설치 명령을 복사했습니다' : '복사가 막혀 있습니다 — 명령을 직접 선택해 주세요')
+      );
+      return;
+    }
+    const openSkill = event.target.closest('[data-open-skill]');
+    if (openSkill) {
+      event.stopPropagation();
+      openSkillDrawer(openSkill.dataset.openSkill);
+      return;
+    }
+    const openSource = event.target.closest('[data-open-source]');
+    if (openSource) {
+      event.stopPropagation();
+      openSkillDrawer(repoPseudoId(openSource.dataset.openSource));
+      return;
+    }
     const bookmark = event.target.closest('[data-bookmark]');
     if (bookmark) {
       event.stopPropagation();
@@ -1120,8 +1659,17 @@ function bindEvents() {
     const copyBtn = event.target.closest('[data-copy]');
     if (copyBtn) {
       copyText(copyBtn.dataset.copy).then((ok) =>
-        showToast(ok ? '클론 명령을 복사했습니다' : '복사가 막혀 있습니다 — 명령을 직접 선택해 주세요')
+        showToast(
+          ok
+            ? `${copyBtn.dataset.copyLabel || '클론 명령'}을 복사했습니다`
+            : '복사가 막혀 있습니다 — 명령을 직접 선택해 주세요'
+        )
       );
+      return;
+    }
+    const drawerSource = event.target.closest('[data-open-source]');
+    if (drawerSource) {
+      openSkillDrawer(repoPseudoId(drawerSource.dataset.openSource));
       return;
     }
     const drawerBookmark = event.target.closest('[data-drawer-bookmark]');

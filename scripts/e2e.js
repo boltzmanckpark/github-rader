@@ -658,7 +658,264 @@ async function main() {
       `지표 ${sidebar.metrics.join(' / ')}`
     );
 
+    /* ================= 인기 Skills (데스크톱) ================= */
+    console.log('\n[데스크톱] 🧩 인기 Skills');
     await evalJs(cdp, `document.querySelector('#themeToggle').click()`);
+    await waitFor(cdp, `document.documentElement.dataset.theme === 'dark'`, 6000, '다크 모드 복귀');
+    await evalJs(cdp, `document.querySelector('[data-view="skills"]').click()`);
+    await waitFor(cdp, `window.__githubRadar.view === 'skills'`, 8000, 'skills 탭');
+    await waitFor(cdp, `window.__githubRadar.skillReady === true`, 90000, 'skills 카탈로그');
+    await waitFor(cdp, `document.querySelectorAll('#repoList .skill-card').length >= 20`, 30000, 'skills 카드');
+
+    const skillBoot = await evalJs(
+      cdp,
+      `(() => {
+        const s = window.__githubRadar;
+        const cards = [...document.querySelectorAll('#repoList .skill-card')];
+        const first = cards[0];
+        return {
+          cards: cards.length,
+          items: s.skillItems.length,
+          view: s.view,
+          sort: s.sort,
+          title: document.querySelector('#resultsTitle').textContent,
+          sub: document.querySelector('#resultsSub').textContent,
+          status: document.querySelector('#dataStatus').textContent,
+          badges: [...first.querySelectorAll('.badge')].map((e) => e.textContent.trim()),
+          install: (first.querySelector('.install-row code') || {}).textContent || '',
+          hasCopy: Boolean(first.querySelector('[data-copy-install]')),
+          agents: first.querySelectorAll('.agent-chip').length,
+          chips: document.querySelectorAll('#categoryChips .chip').length,
+          placeholder: document.querySelector('#searchInput').placeholder,
+          stats: document.querySelector('#skillsStats').textContent.replace(/\\s+/g, ' ').trim(),
+        };
+      })()`
+    );
+    check(
+      `Skills 탭 · 카드 ${skillBoot.cards}개 (수집 ${skillBoot.items}개)`,
+      skillBoot.cards >= 20 && skillBoot.items >= 300 && skillBoot.title.includes('Skills'),
+      `${skillBoot.status} · ${skillBoot.placeholder} · ${skillBoot.sub.slice(0, 60)}`
+    );
+    check(
+      '출처 배지 skills.sh + GitHub API · 설치 명령 노출',
+      skillBoot.badges.includes('skills.sh') && skillBoot.badges.includes('GitHub API') && /^npx skills add /.test(skillBoot.install) && skillBoot.hasCopy,
+      `${skillBoot.badges.join('/')} · ${skillBoot.install.slice(0, 62)}`
+    );
+    check(
+      `분류 칩 ${skillBoot.chips}개 · 에이전트 칩 ${skillBoot.agents}개 · 사이드 요약`,
+      skillBoot.chips >= 9 && skillBoot.agents >= 3 && /수집 스킬/.test(skillBoot.stats),
+      skillBoot.stats.slice(0, 80)
+    );
+
+    overflow = await evalJs(cdp, OVERFLOW_CHECK);
+    check(
+      'Skills 탭 가로 넘침 0px',
+      overflow.scrollWidth <= overflow.innerWidth + 1 && overflow.offenders.length === 0,
+      `scrollWidth ${overflow.scrollWidth} / innerWidth ${overflow.innerWidth}${overflow.offenders.length ? ` · ${overflow.offenders.join(',')}` : ''}`
+    );
+    png = await shot('12-desktop-skills');
+    check('스크린샷 12 Skills', png.size > 60000, `${(png.size / 1024).toFixed(0)}KB`);
+
+    // 분류 필터 (브라우저·자동화)
+    await evalJs(cdp, `document.querySelector('#categoryChips [data-cat="browser"]').click()`);
+    await waitFor(cdp, `window.__githubRadar.category === 'browser'`, 8000, 'Skills 분류 browser');
+    const skillFilter = await evalJs(
+      cdp,
+      `(() => {
+        const s = window.__githubRadar;
+        const cards = [...document.querySelectorAll('#repoList .skill-card')];
+        const names = cards.map((c) => c.dataset.skill);
+        const expected = s.skillItems.filter((i) => (i.categories || [i.category]).includes('browser'));
+        const allMatch = names.every((id) => {
+          const item = s.skillItems.find((i) => i.id === id);
+          return item && (item.categories || [item.category]).includes('browser');
+        });
+        return { cards: cards.length, expected: expected.length, allMatch };
+      })()`
+    );
+    check(
+      `Skills 분류 필터 '브라우저·자동화' · 카드 ${skillFilter.cards}개`,
+      skillFilter.cards >= 1 && skillFilter.allMatch && skillFilter.cards === skillFilter.expected,
+      `기대 ${skillFilter.expected}개`
+    );
+    await evalJs(cdp, `document.querySelector('#categoryChips [data-cat="all"]').click()`);
+    await waitFor(cdp, `window.__githubRadar.category === 'all'`, 8000, 'Skills 분류 초기화');
+
+    // 정렬: 설치순 → 주간 설치순 → 스타순
+    const skillSortCheck = await evalJs(
+      cdp,
+      `(() => {
+        const s = window.__githubRadar;
+        const order = [...document.querySelectorAll('#repoList .skill-card')].slice(0, 10).map((c) => s.skillItems.find((i) => i.id === c.dataset.skill));
+        return { sort: s.sort, values: order.map((i) => (i && i.installs) || 0) };
+      })()`
+    );
+    const installsDesc = skillSortCheck.values.every((v, i, arr) => i === 0 || arr[i - 1] >= v);
+    check(
+      'Skills 설치순 정렬 내림차순',
+      skillSortCheck.sort === 'installs' && installsDesc,
+      skillSortCheck.values.slice(0, 3).map((n) => n.toLocaleString('ko-KR')).join(' ≥ ')
+    );
+
+    await evalJs(
+      cdp,
+      `(() => { const s = document.querySelector('#sortSelect'); s.value = 'installsWeekly'; s.dispatchEvent(new Event('change')); })()`
+    );
+    await waitFor(cdp, `window.__githubRadar.sort === 'installsWeekly'`, 8000, 'Skills 주간 설치순');
+    const weeklySort = await evalJs(
+      cdp,
+      `(() => {
+        const s = window.__githubRadar;
+        const order = [...document.querySelectorAll('#repoList .skill-card')].slice(0, 10).map((c) => s.skillItems.find((i) => i.id === c.dataset.skill));
+        return { sort: s.sort, values: order.map((i) => (i && i.weeklyLatest) || 0) };
+      })()`
+    );
+    const weeklyDesc = weeklySort.values.every((v, i, arr) => i === 0 || arr[i - 1] >= v);
+    check('Skills 주간 설치순 정렬', weeklySort.sort === 'installsWeekly' && weeklyDesc, weeklySort.values.slice(0, 3).join(' ≥ '));
+
+    await evalJs(
+      cdp,
+      `(() => { const s = document.querySelector('#sortSelect'); s.value = 'stars'; s.dispatchEvent(new Event('change')); })()`
+    );
+    await waitFor(cdp, `window.__githubRadar.sort === 'stars'`, 8000, 'Skills 스타순');
+    const starSortSkills = await evalJs(
+      cdp,
+      `(() => {
+        const s = window.__githubRadar;
+        const order = [...document.querySelectorAll('#repoList .skill-card')].slice(0, 8).map((c) => s.skillItems.find((i) => i.id === c.dataset.skill));
+        return { sort: s.sort, values: order.map((i) => (i && i.stars) || 0) };
+      })()`
+    );
+    const starDesc = starSortSkills.values.every((v, i, arr) => i === 0 || arr[i - 1] >= v);
+    check('Skills 스타순 정렬', starSortSkills.sort === 'stars' && starDesc, starSortSkills.values.slice(0, 3).join(' ≥ '));
+    await evalJs(
+      cdp,
+      `(() => { const s = document.querySelector('#sortSelect'); s.value = 'installs'; s.dispatchEvent(new Event('change')); })()`
+    );
+
+    // 검색 연동
+    await evalJs(
+      cdp,
+      `(() => { const input = document.querySelector('#searchInput'); input.value = 'browser'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`
+    );
+    await waitFor(cdp, `window.__githubRadar.query === 'browser'`, 6000, 'Skills 검색어');
+    await sleep(400);
+    const skillSearch = await evalJs(
+      cdp,
+      `(() => {
+        const s = window.__githubRadar;
+        const cards = [...document.querySelectorAll('#repoList .skill-card')];
+        const hit = (i) => [i.id, i.source, i.name, i.skillId, i.description, (i.topics || []).join(' '), i.categoryLabel].join(' ').toLowerCase().includes('browser');
+        const expected = s.skillItems.filter(hit).length;
+        return { cards: cards.length, expected, all: cards.every((c) => hit(s.skillItems.find((i) => i.id === c.dataset.skill) || {})) };
+      })()`
+    );
+    check(
+      `Skills 검색 'browser' · 카드 ${skillSearch.cards}개 / 기대 ${skillSearch.expected}개`,
+      skillSearch.cards >= 1 && skillSearch.all && skillSearch.cards === skillSearch.expected
+    );
+    await evalJs(
+      cdp,
+      `(() => { const input = document.querySelector('#searchInput'); input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); })()`
+    );
+    await waitFor(cdp, `window.__githubRadar.query === ''`, 6000, 'Skills 검색 초기화');
+
+    // 설치 명령 복사
+    const installCopy = await evalJs(
+      cdp,
+      `(async () => {
+        const btn = document.querySelector('#repoList .skill-card [data-copy-install]');
+        const command = btn.dataset.copyInstall;
+        btn.click();
+        await new Promise((r) => setTimeout(r, 200));
+        return { command, toast: (document.querySelector('#toast') || {}).textContent || '' };
+      })()`
+    );
+    check(
+      '설치 명령 복사 피드백',
+      /^npx skills add /.test(installCopy.command) && /복사/.test(installCopy.toast),
+      `${installCopy.command.slice(0, 46)}… · ${installCopy.toast}`
+    );
+
+    // 스킬 상세 드로어
+    const openedSkill = await evalJs(
+      cdp,
+      `(() => {
+        const card = document.querySelector('#repoList .skill-card');
+        card.querySelector('[data-open-skill]').click();
+        return card.dataset.skill;
+      })()`
+    );
+    await waitFor(cdp, `!document.querySelector('#drawerRoot').hidden`, 10000, '스킬 드로어 열림');
+    await waitFor(cdp, `document.querySelectorAll('#drawerBody .stat-grid .stat-cell').length === 6`, 30000, '스킬 상세');
+    const skillDrawer = await evalJs(
+      cdp,
+      `(() => {
+        const body = document.querySelector('#drawerBody');
+        return {
+          open: !document.querySelector('#drawerRoot').hidden,
+          title: document.querySelector('#drawerTitle').textContent,
+          install: (body.querySelector('#installCommand') || {}).textContent || '',
+          spark: Boolean(body.querySelector('svg.spark')),
+          cells: [...body.querySelectorAll('.stat-grid .stat-cell strong')].slice(0, 3).map((e) => e.textContent),
+          audits: body.querySelectorAll('.audit').length,
+          readme: body.querySelectorAll('pre.readme').length,
+          copyBtn: Boolean(body.querySelector('[data-copy]')),
+          note: ([...body.querySelectorAll('.footnote')].pop() || {}).textContent || '',
+        };
+      })()`
+    );
+    check(
+      `스킬 상세 드로어 · ${skillDrawer.title}`,
+      skillDrawer.open && /^npx skills add /.test(skillDrawer.install) && skillDrawer.copyBtn,
+      `설치 ${skillDrawer.cells.join(' / ')} · 감사 ${skillDrawer.audits}건 · SKILL.md ${skillDrawer.readme}개`
+    );
+    check('스킬 상세 주간 설치 추이 · 기준시각 표기', skillDrawer.spark && /기준/.test(skillDrawer.note), skillDrawer.note.slice(0, 70));
+    const drawerFit = await evalJs(
+      cdp,
+      `(() => {
+        const body = document.querySelector('#drawerBody');
+        const drawer = document.querySelector('#drawer').getBoundingClientRect();
+        return { bodyScroll: body.scrollWidth, bodyClient: body.clientWidth, right: Math.round(drawer.right), inner: window.innerWidth };
+      })()`
+    );
+    check(
+      '드로어 내용 가로 넘침 없음',
+      drawerFit.bodyScroll <= drawerFit.bodyClient + 1 && drawerFit.right <= drawerFit.inner + 1,
+      `내용 ${drawerFit.bodyScroll}/${drawerFit.bodyClient}px · 드로어 우단 ${drawerFit.right}/${drawerFit.inner}`
+    );
+    png = await shot('13-desktop-skills-detail');
+    check('스크린샷 13 Skills 상세', png.size > 50000, `${(png.size / 1024).toFixed(0)}KB`);
+    await evalJs(cdp, `document.querySelector('[data-close-drawer]').click()`);
+    await waitFor(cdp, `document.querySelector('#drawerRoot').hidden === true`, 8000, '스킬 드로어 닫힘');
+
+    // 저장소 상세 (포함 스킬 목록)
+    await evalJs(cdp, `document.querySelector('#repoList .skill-card [data-open-source]').click()`);
+    await waitFor(cdp, `!document.querySelector('#drawerRoot').hidden`, 10000, '저장소 드로어 열림');
+    await waitFor(cdp, `document.querySelectorAll('#drawerBody .skill-list .skill-item').length >= 1`, 30000, '포함 스킬 목록');
+    const repoDrawer = await evalJs(
+      cdp,
+      `(() => {
+        const body = document.querySelector('#drawerBody');
+        return {
+          owner: document.querySelector('#drawerOwner').textContent,
+          skills: body.querySelectorAll('.skill-list .skill-item').length,
+          firstCmd: (body.querySelector('.skill-list .skill-item .si-cmd code') || {}).textContent || '',
+          installs: (body.querySelector('.si-installs') || {}).textContent || '',
+          clone: (body.querySelector('.clone-row code') || {}).textContent || '',
+        };
+      })()`
+    );
+    check(
+      `저장소 드로어 ${repoDrawer.owner} · 포함 스킬 ${repoDrawer.skills}개`,
+      repoDrawer.skills >= 1 && /^npx skills add /.test(repoDrawer.firstCmd),
+      `${repoDrawer.installs} · ${repoDrawer.firstCmd.slice(0, 50)}`
+    );
+    await evalJs(cdp, `document.querySelector('[data-close-drawer]').click()`);
+    await waitFor(cdp, `document.querySelector('#drawerRoot').hidden === true`, 8000, '저장소 드로어 닫힘');
+
+    await evalJs(cdp, `document.querySelector('[data-view="trending"]').click()`);
+    await waitFor(cdp, `window.__githubRadar.view === 'trending'`, 8000, 'trending 복귀');
 
     /* ================= 모바일 ================= */
     console.log('\n[모바일] 390×844');
@@ -685,6 +942,38 @@ async function main() {
     check('모바일 다운로드 탭 가로 넘침 0px', overflow.scrollWidth <= overflow.innerWidth + 1, `${overflow.scrollWidth}/${overflow.innerWidth}`);
     png = await shot('09-mobile-downloads');
     check('스크린샷 09 모바일 다운로드', png.size > 30000, `${(png.size / 1024).toFixed(0)}KB`);
+
+    await evalJs(cdp, `document.querySelector('[data-view="skills"]').click()`);
+    await waitFor(cdp, `window.__githubRadar.view === 'skills'`, 8000, '모바일 Skills 탭');
+    await waitFor(cdp, `window.__githubRadar.skillReady === true`, 90000, '모바일 Skills 카탈로그');
+    await waitFor(cdp, `document.querySelectorAll('#repoList .skill-card').length >= 10`, 30000, '모바일 Skills 카드');
+    const mobileSkills = await evalJs(
+      cdp,
+      `(() => {
+        const s = window.__githubRadar;
+        const card = document.querySelector('#repoList .skill-card');
+        const cmd = card.querySelector('.install-row code');
+        return {
+          cards: document.querySelectorAll('#repoList .skill-card').length,
+          installs: s.skillItems.length,
+          cmdWidth: cmd ? Math.round(cmd.getBoundingClientRect().width) : 0,
+          cmdScroll: cmd ? Math.round(cmd.scrollWidth) : 0,
+        };
+      })()`
+    );
+    check(
+      `모바일 Skills · 카드 ${mobileSkills.cards}개`,
+      mobileSkills.cards >= 10 && mobileSkills.installs >= 300,
+      `설치 명령 폭 ${mobileSkills.cmdWidth}/${mobileSkills.cmdScroll}px`
+    );
+    overflow = await evalJs(cdp, OVERFLOW_CHECK);
+    check(
+      '모바일 Skills 가로 넘침 0px (390×844)',
+      overflow.scrollWidth <= overflow.innerWidth + 1 && overflow.offenders.length === 0,
+      `scrollWidth ${overflow.scrollWidth} / innerWidth ${overflow.innerWidth}${overflow.offenders.length ? ` · ${overflow.offenders.join(',')}` : ''}`
+    );
+    png = await shot('14-mobile-skills');
+    check('스크린샷 14 모바일 Skills', png.size > 30000, `${(png.size / 1024).toFixed(0)}KB`);
 
     await evalJs(cdp, `document.querySelector('[data-view="trending"]').click()`);
     await waitFor(cdp, `window.__githubRadar.view === 'trending'`, 8000, '모바일 급상승 복귀');

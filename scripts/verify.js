@@ -17,6 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const { createServer } = require('../server');
 const { fetchJson } = require('../lib/http');
+const skillsLib = require('../lib/skills');
 
 const ROOT = path.join(__dirname, '..');
 const results = [];
@@ -71,26 +72,34 @@ async function main() {
     return '3개 파일';
   });
 
-  await step('index.html 필수 UI (뷰 탭 4 · 필터 · 드로어)', () => {
+  await step('index.html 필수 UI (뷰 탭 5 · 필터 · 드로어)', () => {
     const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
     const views = (html.match(/data-view="/g) || []).length;
-    assert(views === 4, `뷰 탭 ${views}개`);
+    assert(views === 5, `뷰 탭 ${views}개`);
     for (const id of ['categoryChips', 'languageChips', 'sortSelect', 'searchInput', 'repoList', 'drawerRoot', 'themeToggle']) {
       assert(html.includes(`id="${id}"`), `#${id} 없음`);
     }
-    return '뷰 4 · 필터 · 드로어 확인';
+    assert(/data-view="skills"/.test(html), '🧩 인기 Skills 탭 없음');
+    assert(/🧩 인기 Skills/.test(html), 'Skills 탭 라벨 없음');
+    return '뷰 5(급상승·스타·다운로드·Skills·북마크) · 필터 · 드로어 확인';
   });
 
-  await step('뷰 탭 4종 + 카테고리 8종 + 정렬 4종이 코드에 존재', () => {
+  await step('뷰 탭 5종 + 카테고리 8종 + 정렬 4종이 코드에 존재', () => {
     const app = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
-    for (const view of ['trending', 'stars', 'downloads', 'bookmarks']) {
+    for (const view of ['trending', 'stars', 'downloads', 'skills', 'bookmarks']) {
       assert(app.includes(`data-view="${view}"`) || app.includes(`${view}: {`), `뷰 ${view} 없음`);
     }
     const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
     for (const value of ['stars', 'downloads', 'forks', 'updated']) {
       assert(html.includes(`value="${value}"`), `정렬 ${value} 없음`);
     }
-    return '보기·정렬 옵션 확인';
+    for (const value of ['installs', 'installsWeekly']) {
+      assert(app.includes(`value: '${value}'`), `Skills 정렬 ${value} 없음`);
+    }
+    for (const key of ['official', 'dev', 'browser', 'design', 'docs', 'agent', 'data']) {
+      assert(app.includes(`key: '${key}'`), `Skills 분류 칩 ${key} 없음`);
+    }
+    return '보기 5 · 정렬(설치·주간 설치 포함) · Skills 분류 확인';
   });
 
   await step('외부 npm 패키지 0 · CDN 링크 0', () => {
@@ -105,13 +114,13 @@ async function main() {
     return 'dependencies 0 · 외부 리소스 0';
   });
 
-  await step('vercel.json framework:null · 서버리스 2종', () => {
+  await step('vercel.json framework:null · 서버리스 3종', () => {
     const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
     assert(cfg.framework === null, 'framework 가 null 이 아닙니다');
-    for (const file of ['api/repos.js', 'api/detail.js']) {
+    for (const file of ['api/repos.js', 'api/detail.js', 'api/skills.js']) {
       assert(fs.existsSync(path.join(ROOT, file)), `${file} 없음`);
     }
-    return 'framework null · api/repos.js · api/detail.js';
+    return 'framework null · api/repos.js · api/detail.js · api/skills.js';
   });
 
   await step('반응형 390px 미디어쿼리 · 가로 넘침 방지 규칙', () => {
@@ -289,8 +298,123 @@ async function main() {
     return `${summary.latestTag} = ${summary.total.toLocaleString('ko-KR')}`;
   });
 
-  /* ---------- 5. 오류 처리 ---------- */
-  console.log('\n[5] 오류 처리');
+  /* ---------- 5. 인기 Skills ---------- */
+  console.log('\n[5] /api/skills — skills.sh 설치 수 + GitHub 실측');
+  const skills = await getJson('/api/skills');
+  await step('200 · ok · 리더보드 기준시각', () => {
+    assert(skills.res.status === 200, `HTTP ${skills.res.status}`);
+    assert(skills.json && skills.json.ok === true, 'ok=false');
+    assert(skills.json.skillsShCapturedAt, 'skillsShCapturedAt 없음');
+    assert(/skills\.sh/.test(skills.json.source || ''), `source=${skills.json.source}`);
+    return `${skills.json.source} · ${skills.json.skillsShCapturedAt}`;
+  });
+
+  const skillItems = (skills.json.items || []).filter((item) => item.kind === 'skill');
+  await step('스킬 300개 이상 · 누적 설치 수 실측', () => {
+    assert(skillItems.length >= 300, `스킬 ${skillItems.length}개`);
+    const noInstalls = skillItems.filter((item) => !(item.installs > 0));
+    assert(noInstalls.length === 0, `설치 수 없는 스킬 ${noInstalls.length}개`);
+    const total = skillItems.reduce((sum, item) => sum + item.installs, 0);
+    return `${skillItems.length}개 · 누적 ${total.toLocaleString('ko-KR')}설치`;
+  });
+
+  await step('설치 명령 형식 (npx skills add … --skill …)', () => {
+    const broken = skillItems.filter(
+      (item) => item.sourceType === 'github' && !/^npx skills add https:\/\/github\.com\/[^\s]+ --skill \S+$/.test(item.installCommand || '')
+    );
+    assert(broken.length === 0, `설치 명령 이상 ${broken.length}개 (${broken.slice(0, 3).map((i) => i.id).join(', ')})`);
+    const sample = skillItems[0];
+    return sample.installCommand;
+  });
+
+  await step('출처 배지 · 기준시각 · GitHub 실측 연결', () => {
+    for (const item of skillItems.slice(0, 50)) {
+      assert(Array.isArray(item.sourceBadges) && item.sourceBadges.includes('skills.sh'), `${item.id} skills.sh 배지 없음`);
+      if (item.sourceType === 'github') {
+        assert(item.sourceBadges.includes('GitHub API'), `${item.id} GitHub 배지 없음`);
+        assert(['snapshot', 'live'].includes(item.githubSource), `${item.id} githubSource=${item.githubSource}`);
+      }
+    }
+    const withStars = skillItems.filter((item) => Number.isFinite(item.stars) && item.stars > 0);
+    assert(withStars.length >= 100, `스타가 실린 스킬 ${withStars.length}개`);
+    assert(skills.json.githubCapturedAt, 'githubCapturedAt 없음');
+    return `배지 2종 · GitHub ${skills.json.githubCapturedAt}`;
+  });
+
+  await step('분류 9종 · 전 항목 분류 일관성', () => {
+    const keys = (skills.json.categories || []).map((c) => c.key);
+    for (const key of ['all', 'official', 'dev', 'browser', 'design', 'docs', 'agent', 'data', 'other']) {
+      assert(keys.includes(key), `${key} 분류 없음`);
+    }
+    const bad = (skills.json.items || []).filter((item) => !keys.includes(item.category));
+    assert(bad.length === 0, `분류 밖 항목 ${bad.length}개`);
+    const dist = {};
+    for (const item of skills.json.items) dist[item.category] = (dist[item.category] || 0) + 1;
+    for (const key of ['dev', 'design', 'docs', 'agent']) {
+      assert((dist[key] || 0) >= 10, `${key} ${dist[key] || 0}개뿐`);
+    }
+    return Object.entries(dist).map(([k, v]) => `${k}:${v}`).join(' ');
+  });
+
+  await step('설치 수 교차검증 (skills.sh 리더보드 실시간)', async () => {
+    let live = null;
+    try {
+      live = await skillsLib.fetchLeaderboard();
+    } catch (err) {
+      return `skills.sh 재조회 실패로 교차검증 건너뜀 (${err.message})`;
+    }
+    const liveById = new Map(live.skills.map((skill) => [skill.id, skill.installs]));
+    let checked = 0;
+    for (const item of skillItems.slice(0, 40)) {
+      if (!liveById.has(item.id)) continue;
+      assert(liveById.get(item.id) === item.installs, `${item.id} 표기 ${item.installs} vs 실측 ${liveById.get(item.id)}`);
+      checked += 1;
+    }
+    assert(checked >= 10, `교차검증한 스킬 ${checked}개`);
+    return `${checked}개 스킬 설치 수 일치`;
+  });
+
+  await step('GitHub 스타 교차검증 (실 API 1건)', async () => {
+    const item = skillItems.find((row) => row.sourceType === 'github' && row.stars > 0);
+    assert(item, '스타가 있는 항목 없음');
+    const res = await fetchJson(`https://api.github.com/repos/${item.source}`, { timeout: 12000 });
+    if (!res.ok) {
+      const snap = skills.json.items.find((row) => row.source === item.source);
+      assert(snap && snap.stars === item.stars, '스냅샷 값과도 불일치');
+      return `GitHub 한도로 교차검증 건너뜀 (${res.status}) — 스냅샷 값 ${item.stars} 유지`;
+    }
+    assert(res.data.stargazers_count === item.stars, `${item.source} 표기 ${item.stars} vs 실제 ${res.data.stargazers_count}`);
+    return `${item.source} ★${item.stars.toLocaleString('ko-KR')}`;
+  });
+
+  await step('저장소 상세 — 포함 스킬 · 설치·클론 명령', async () => {
+    const source = skillItems.find((item) => item.sourceType === 'github' && item.isOfficial).source;
+    const res = await getJson(`/api/skills?source=${encodeURIComponent(source)}`);
+    assert(res.res.status === 200, `HTTP ${res.res.status}`);
+    assert(res.json.kind === 'repo', `kind=${res.json.kind}`);
+    assert((res.json.skills || []).length >= 1, '포함 스킬 없음');
+    assert(/^npx skills add /.test(res.json.installCommand || ''), '설치 명령 이상');
+    assert(res.json.cloneCommand === `git clone https://github.com/${source}.git`, '클론 명령 이상');
+    for (const row of res.json.skills.slice(0, 5)) {
+      assert(row.installs > 0 && row.installCommand, `${row.skillId} 설치 수/명령 없음`);
+    }
+    return `${source} · 스킬 ${res.json.skills.length}개 · 누적 ${res.json.totals.installs.toLocaleString('ko-KR')}설치`;
+  });
+
+  await step('스킬 상세 — SKILL.md 요약 · 보안 감사 · 설치 명령', async () => {
+    const item = skillItems.find((row) => row.sourceType === 'github' && row.id === 'anthropics/skills/frontend-design') || skillItems[0];
+    const res = await getJson(`/api/skills?skill=${encodeURIComponent(`${item.source}/${item.skillId}`)}`);
+    assert(res.res.status === 200, `HTTP ${res.res.status}`);
+    assert(res.json.kind === 'skill', `kind=${res.json.kind}`);
+    assert(res.json.skill.installCommand === item.installCommand, '설치 명령 불일치');
+    if (res.json.pageError) return `skills.sh 페이지 조회 실패로 요약 건너뜀 (${res.json.pageError})`;
+    assert((res.json.skill.summary || '').length > 30, '요약이 비었습니다');
+    assert(Array.isArray(res.json.skill.audits), '감사 정보 없음');
+    return `${item.source}/${item.skillId} · 요약 ${res.json.skill.summary.length}자 · 감사 ${res.json.skill.audits.length}건`;
+  });
+
+  /* ---------- 6. 오류 처리 ---------- */
+  console.log('\n[6] 오류 처리');
   await step('잘못된 repo 파라미터 → 400', async () => {
     const res = await getJson('/api/detail?repo=not-a-repo');
     assert(res.res.status === 400, `HTTP ${res.res.status}`);
@@ -307,6 +431,16 @@ async function main() {
     const res = await getJson('/api/repos?section=nope');
     assert(res.res.status === 400, `HTTP ${res.res.status}`);
     return '400';
+  });
+
+  await step('Skills — 잘못된 저장소 · 스킬 경로 → 400', async () => {
+    const badRepo = await getJson('/api/skills?source=not-a-repo');
+    assert(badRepo.res.status === 400, `source HTTP ${badRepo.res.status}`);
+    const badSkill = await getJson('/api/skills?skill=owner%2Frepo');
+    assert(badSkill.res.status === 400, `skill HTTP ${badSkill.res.status}`);
+    const badView = await getJson('/api/skills?view=nope');
+    assert(badView.res.status === 400, `view HTTP ${badView.res.status}`);
+    return '400 × 3';
   });
 
   server.close();

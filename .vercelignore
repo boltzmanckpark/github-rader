@@ -1,0 +1,21 @@
+# 배포 산출물에서 뺄 로컬 전용 파일 (런타임에 쓰지 않는다)
+.vercel/
+.vercel
+.vercel.*
+node_modules/
+npm-debug.log*
+
+# 로컬 검증 산출물
+screenshots/
+*-result.json
+verify-result.json
+e2e-result.json
+live-e2e-result.json
+
+# 개발 문서·임시 파일
+.git/
+.gitignore
+*.log
+tmp/
+.tmp/
+.DS_Store

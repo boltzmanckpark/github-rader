@@ -41,7 +41,7 @@
   <section class="hero">
     <div class="hero-text">
       <h1>오늘의 오픈소스, 한 화면에서</h1>
-      <p>GitHub 공개 API 로 실제 스타·릴리즈 다운로드 수·최근 활동을 모았습니다. 숫자는 전부 실측값이고, 없는 값은 없는 채로 표기합니다.</p>
+      <p id="heroSub">GitHub 공개 API 로 실제 스타·릴리즈 다운로드 수·최근 활동을 모았습니다. 숫자는 전부 실측값이고, 없는 값은 없는 채로 표기합니다.</p>
     </div>
     <div class="hero-metrics" id="heroMetrics">
       <div class="hero-metric"><span class="hm-label">수집 저장소</span><strong id="metricRepos">—</strong></div>
@@ -55,6 +55,7 @@
     <button class="view-tab is-active" role="tab" aria-selected="true" data-view="trending" type="button">🔥 지금 급상승</button>
     <button class="view-tab" role="tab" aria-selected="false" data-view="stars" type="button">⭐ 역대 스타 TOP</button>
     <button class="view-tab" role="tab" aria-selected="false" data-view="downloads" type="button">⬇️ 릴리즈 다운로드</button>
+    <button class="view-tab" role="tab" aria-selected="false" data-view="skills" type="button">🧩 인기 Skills</button>
     <button class="view-tab" role="tab" aria-selected="false" data-view="bookmarks" type="button">🔖 내 북마크<span class="tab-count" id="bookmarkCount">0</span></button>
   </nav>
 
@@ -62,7 +63,7 @@
     <div class="filter-row" id="sourceRow" hidden>
       <div class="chips" id="sourceChips" role="group" aria-label="다운로드 출처"></div>
     </div>
-    <div class="filter-row">
+    <div class="filter-row" id="categoryRow">
       <div class="chips" id="categoryChips" role="group" aria-label="카테고리"></div>
     </div>
     <div class="filter-row filter-row--split">
@@ -109,13 +110,19 @@
     </section>
 
     <aside class="sidebar" aria-label="요약">
-      <section class="panel">
+      <section class="panel" id="categoryPanel">
         <h3 class="panel-title">카테고리 요약</h3>
         <div id="categorySummary" class="cat-summary"></div>
       </section>
-      <section class="panel">
+      <section class="panel" id="languagePanel">
         <h3 class="panel-title">언어 분포</h3>
         <div id="languageChart" class="lang-chart"></div>
+      </section>
+      <section class="panel" id="skillsPanel" hidden>
+        <h3 class="panel-title">Skills 수집 현황</h3>
+        <div id="skillsStats" class="skills-stats"></div>
+        <h3 class="panel-title panel-title--sub">설치 수 상위 저장소</h3>
+        <div id="skillsTopRepos" class="top-repos"></div>
       </section>
       <section class="panel panel--muted">
         <h3 class="panel-title">데이터 출처</h3>
@@ -123,6 +130,7 @@
           <li><b>stars · forks · topics</b><span>GitHub Search API</span></li>
           <li><b>릴리즈 다운로드</b><span>GitHub Releases <code>download_count</code></span></li>
           <li><b>패키지 다운로드</b><span>npm · pypistats (최근 30일)</span></li>
+          <li><b>Skills 설치 수</b><span>skills.sh 리더보드 (익명 텔레메트리 집계)</span></li>
         </ul>
         <p class="footnote" id="sourceNote">GitHub 공개 API 는 스타 이력을 제공하지 않습니다. ‘급상승’은 최근 생성·활동 저장소의 누적 스타를 일평균으로 환산한 추정 순위입니다.</p>
       </section>
