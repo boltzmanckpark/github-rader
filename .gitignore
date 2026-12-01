@@ -1,0 +1,32 @@
+# dependencies
+node_modules/
+npm-debug.log*
+
+# Vercel CLI 상태·빌드 산출물 (배포 토큰/프로젝트 ID 포함될 수 있음)
+.vercel/
+.vercel.*
+.vercel
+
+# 로컬 검증 산출물
+screenshots/
+verify-result.json
+e2e-result.json
+live-e2e-result.json
+
+# 로그·임시 파일
+*.log
+logs/
+tmp/
+.tmp/
+*.tmp
+
+# OS / 에디터
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+
+# 로컬 환경변수
+.env
+.env.*
